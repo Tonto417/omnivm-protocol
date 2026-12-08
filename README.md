@@ -80,3 +80,10 @@ Access the execution console in your browser at http://localhost:3000.
 
 License
 ​  This project is licensed under the MIT License.
+
+## CoinMarketCap API Integration (`#BuildwithCMC`)
+
+OmniVM integrates live CoinMarketCap market intelligence directly into its cross-chain intent solver (`src/solver.ts`) and execution console (`src/OmniVMDApp.tsx`) via `src/cmcClient.ts` and `/api/cmc`:
+
+* **`GET /v2/cryptocurrency/quotes/latest`**: Supplies real-time USD and ETH-denominated prices (`priceUsd`, `priceEth`, `percentChange24h`, `volume24hUsd`) for `ETH`, `USDC`, `WBTC`, `ARB`, and `OP`, replacing static token-to-ETH assumptions in `evaluateProfitability()` and displaying live USD dispatch estimates in the console.
+* **`GET /v4/dex/pairs/quotes/latest` & `GET /v1/global-metrics/quotes/latest`**: Monitors on-chain DEX pair liquidity and global DeFi market depth (`defi_market_cap`, `defi_volume_24h`) before routing cross-chain intents across Uniswap V3, 0x, and Odos.
