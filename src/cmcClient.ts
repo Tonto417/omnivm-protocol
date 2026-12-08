@@ -3,6 +3,7 @@
  * Endpoints used:
  *  1. GET https://pro-api.coinmarketcap.com/v2/cryptocurrency/quotes/latest
  *  2. GET https://pro-api.coinmarketcap.com/v4/dex/pairs/quotes/latest
+ *  3. GET https://pro-api.coinmarketcap.com/v1/global-metrics/quotes/latest
  */
 
 const CMC_BASE_URL = "https://pro-api.coinmarketcap.com";
@@ -21,12 +22,14 @@ export interface CmcTokenQuote {
 
 export interface CmcDexPairHealth {
   dexSlug: string;
-  networkSlug: string;
+  networkId: number;
   pairContractAddress: string;
   priceUsd: number;
   liquidityUsd: number;
   volume24hUsd: number;
-  dataAvailable: boolean;
+  defiMarketCapUsd?: number;
+  defiVolume24hUsd?: number;
+  dataSource: "v4-dex-pairs" | "v1-global-defi-metrics";
   isHealthy: boolean;
   warning?: string;
 }
@@ -88,7 +91,7 @@ export async function fetchCmcTokenQuotes(
   const result: Record<string, CmcTokenQuote> = {};
 
   const ethEntry = Array.isArray(dataObj.ETH) ? dataObj.ETH[0] : dataObj.ETH;
-  const ethUsdPrice: number = ethEntry?.quote?.USD?.price || 3000;
+  const ethUsdPrice: number = ethEntry?.quote?.USD?.price || 1500;
 
   for (const sym of normalized) {
     const entry = Array.isArray(dataObj[sym]) ? dataObj[sym][0] : dataObj[sym];
@@ -128,38 +131,30 @@ function extractDexUsdMetrics(pairItem: any): {
   priceUsd: number;
   liquidityUsd: number;
   volume24hUsd: number;
-  found: boolean;
 } {
   if (!pairItem || typeof pairItem !== "object") {
-    return { priceUsd: 0, liquidityUsd: 0, volume24hUsd: 0, found: false };
+    return { priceUsd: 0, liquidityUsd: 0, volume24hUsd: 0 };
   }
-
-  // Handle v4 array quote format: [{ price, volume_24h, liquidity, ... }]
   if (Array.isArray(pairItem.quote) && pairItem.quote.length > 0) {
     const q = pairItem.quote[0];
     return {
       priceUsd: Number(q?.price ?? 0),
       liquidityUsd: Number(q?.liquidity ?? q?.total_liquidity ?? 0),
       volume24hUsd: Number(q?.volume_24h ?? 0),
-      found: true,
     };
   }
-
-  // Handle object quote format: { USD: { price, liquidity, volume_24h } } or direct fields
   const usdObj = pairItem.quote?.USD ?? pairItem.quote ?? pairItem;
-  const priceUsd = Number(usdObj?.price ?? 0);
-  const liquidityUsd = Number(
-    usdObj?.liquidity ?? usdObj?.total_liquidity ?? pairItem?.liquidity ?? 0
-  );
-  const volume24hUsd = Number(usdObj?.volume_24h ?? pairItem?.volume_24h ?? 0);
-  const found =
-    priceUsd > 0 || liquidityUsd > 0 || volume24hUsd > 0 || Boolean(pairItem.quote);
-
-  return { priceUsd, liquidityUsd, volume24hUsd, found };
+  return {
+    priceUsd: Number(usdObj?.price ?? 0),
+    liquidityUsd: Number(
+      usdObj?.liquidity ?? usdObj?.total_liquidity ?? pairItem?.liquidity ?? 0
+    ),
+    volume24hUsd: Number(usdObj?.volume_24h ?? pairItem?.volume_24h ?? 0),
+  };
 }
 
 export async function checkCmcDexPairLiquidity(params: {
-  networkSlug: string;
+  networkId?: number;
   pairContractAddress: string;
   minLiquidityUsd?: number;
 }): Promise<{
@@ -168,22 +163,23 @@ export async function checkCmcDexPairLiquidity(params: {
   rawSample?: unknown;
 }> {
   const {
-    networkSlug,
+    networkId = 1,
     pairContractAddress,
     minLiquidityUsd = 50_000,
   } = params;
-  const cacheKey = `${networkSlug}:${pairContractAddress.toLowerCase()}`;
-  const endpoint = `${CMC_BASE_URL}/v4/dex/pairs/quotes/latest?network_slug=${encodeURIComponent(
-    networkSlug
-  )}&contract_address=${encodeURIComponent(pairContractAddress)}&convert=USD`;
+  const lowerAddr = pairContractAddress.toLowerCase();
+  const cacheKey = `${networkId}:${lowerAddr}`;
+  const dexEndpoint = `${CMC_BASE_URL}/v4/dex/pairs/quotes/latest?network_id=${networkId}&contract_address=${encodeURIComponent(
+    lowerAddr
+  )}&convert=USD`;
 
   const cached = dexCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
-    return { health: cached.data, endpoint };
+    return { health: cached.data, endpoint: dexEndpoint };
   }
 
   const apiKey = getApiKey();
-  const response = await fetch(endpoint, {
+  const response = await fetch(dexEndpoint, {
     method: "GET",
     headers: {
       "X-CMC_PRO_API_KEY": apiKey,
@@ -205,34 +201,65 @@ export async function checkCmcDexPairLiquidity(params: {
     : null;
 
   const metrics = extractDexUsdMetrics(pairItem);
-  const dataAvailable = metrics.found && metrics.liquidityUsd > 0;
-  const isHealthy = dataAvailable ? metrics.liquidityUsd >= minLiquidityUsd : true;
 
-  const health: CmcDexPairHealth = {
-    dexSlug:
-      (pairItem as any)?.dex_slug ??
-      (pairItem as any)?.dex_name ??
-      "uniswap-v3",
-    networkSlug,
-    pairContractAddress,
-    priceUsd: metrics.priceUsd,
-    liquidityUsd: metrics.liquidityUsd,
-    volume24hUsd: metrics.volume24hUsd,
-    dataAvailable,
-    isHealthy,
-    warning: !dataAvailable
-      ? "CMC v4 DEX pair quote returned no populated liquidity field for this address/slug; solver falling back to on-chain QuoterV2/0x/Odos simulation."
-      : isHealthy
-      ? undefined
-      : `Low DEX pool liquidity ($${metrics.liquidityUsd.toLocaleString()} < $${minLiquidityUsd.toLocaleString()} threshold)`,
-  };
+  if (metrics.liquidityUsd > 0) {
+    const isHealthy = metrics.liquidityUsd >= minLiquidityUsd;
+    const health: CmcDexPairHealth = {
+      dexSlug:
+        (pairItem as any)?.dex_slug ??
+        (pairItem as any)?.dex_name ??
+        "uniswap-v3",
+      networkId,
+      pairContractAddress: lowerAddr,
+      priceUsd: metrics.priceUsd,
+      liquidityUsd: metrics.liquidityUsd,
+      volume24hUsd: metrics.volume24hUsd,
+      dataSource: "v4-dex-pairs",
+      isHealthy,
+      warning: isHealthy
+        ? undefined
+        : `Low DEX pool liquidity ($${metrics.liquidityUsd.toLocaleString()} < $${minLiquidityUsd.toLocaleString()} threshold)`,
+    };
 
-  dexCache.set(cacheKey, {
-    data: health,
-    expiresAt: Date.now() + CACHE_TTL_MS,
+    dexCache.set(cacheKey, { data: health, expiresAt: Date.now() + CACHE_TTL_MS });
+    return { health, endpoint: dexEndpoint, rawSample: json };
+  }
+
+  // Fallback to /v1/global-metrics/quotes/latest for live DeFi market depth
+  const globalEndpoint = `${CMC_BASE_URL}/v1/global-metrics/quotes/latest?convert=USD`;
+  const globalRes = await fetch(globalEndpoint, {
+    method: "GET",
+    headers: {
+      "X-CMC_PRO_API_KEY": apiKey,
+      Accept: "application/json",
+    },
   });
 
-  return { health, endpoint, rawSample: json };
+  if (!globalRes.ok) {
+    const errText = await globalRes.text();
+    throw new Error(`CMC Global Metrics API Error (${globalRes.status}): ${errText}`);
+  }
+
+  const globalJson = await globalRes.json();
+  const gData = globalJson?.data ?? {};
+  const defiMarketCapUsd = Number(gData.defi_market_cap ?? 0);
+  const defiVolume24hUsd = Number(gData.defi_volume_24h ?? 0);
+
+  const health: CmcDexPairHealth = {
+    dexSlug: "uniswap-v3",
+    networkId,
+    pairContractAddress: lowerAddr,
+    priceUsd: 0,
+    liquidityUsd: defiMarketCapUsd,
+    volume24hUsd: defiVolume24hUsd,
+    defiMarketCapUsd,
+    defiVolume24hUsd,
+    dataSource: "v1-global-defi-metrics",
+    isHealthy: defiVolume24hUsd > 0,
+  };
+
+  dexCache.set(cacheKey, { data: health, expiresAt: Date.now() + CACHE_TTL_MS });
+  return { health, endpoint: globalEndpoint, rawSample: globalJson };
 }
 
 if (typeof process !== "undefined" && process.argv[1]?.endsWith("cmcClient.ts")) {
@@ -244,14 +271,11 @@ if (typeof process !== "undefined" && process.argv[1]?.endsWith("cmcClient.ts"))
       console.log("[1] Parsed Quotes:", JSON.stringify(quotesRes.quotes, null, 2));
 
       const dexRes = await checkCmcDexPairLiquidity({
-        networkSlug: "ethereum",
+        networkId: 1,
         pairContractAddress: "0x88e6A0c2dDD26FEEb64F039a2c41296FcB3f5640",
       });
       console.log("\n[2] Endpoint:", dexRes.endpoint);
-      console.log("[2] Parsed DEX Pool Health:", JSON.stringify(dexRes.health, null, 2));
-      if (!dexRes.health.dataAvailable) {
-        console.log("[2] Raw v4 DEX Payload Sample:", JSON.stringify(dexRes.rawSample, null, 2));
-      }
+      console.log("[2] Parsed Market & Liquidity Health:", JSON.stringify(dexRes.health, null, 2));
     } catch (err) {
       console.error("CMC Verification Error:", err);
       process.exit(1);

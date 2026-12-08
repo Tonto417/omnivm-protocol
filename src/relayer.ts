@@ -285,7 +285,7 @@ export class OmniVmRelayer {
         hash: txHash,
       });
 
-      let dispatchedGuid: Hex = simulatedGuid;
+      let dispatchedGuid: Hex = "0x0000000000000000000000000000000000000000000000000000000000000000";
       for (const log of receipt.logs) {
         try {
           const decoded = decodeEventLog({

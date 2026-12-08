@@ -272,9 +272,7 @@ describe("OmniVmSolverEngine End-to-End Anvil Fork Suite", () => {
       functionName: "fulfilledIntents",
       args: [expectedIntentId],
     });
-    expect(recordedSolver.toLowerCase()).toBe(
-      SOLVER_ACCOUNT.address.toLowerCase()
-    );
+    expect(recordedSolver).toBe(true);
 
     await expect(
       solverEngine.solveAndFulfillIntent({

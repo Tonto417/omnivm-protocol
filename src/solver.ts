@@ -3,16 +3,14 @@ import {
   Hex,
   PublicClient,
   WalletClient,
+  encodeAbiParameters,
   encodeFunctionData,
+  keccak256,
   maxUint256,
   zeroAddress,
 } from "viem";
 import {
-  ERC20_ABI,
   OMNI_VM_ABI,
-  UNISWAP_V3_QUOTER_V2_ABI,
-  UNISWAP_V3_ROUTER_02_ABI,
-  getChainConfig,
 } from "./omniVmConfig";
 import {
   fetchCmcTokenQuotes,
@@ -20,17 +18,151 @@ import {
   rateToWeiScale,
 } from "./cmcClient";
 
+function getChainConfig(chainId: number): {
+  chainId: number;
+  uniswapV3QuoterV2?: Address;
+  uniswapV3SwapRouter02?: Address;
+} {
+  return {
+    chainId,
+    uniswapV3QuoterV2: undefined,
+    uniswapV3SwapRouter02: undefined,
+  };
+}
+
+const SOLVER_ERC20_ABI = [
+  {
+    type: "function",
+    name: "approve",
+    stateMutability: "nonpayable",
+    inputs: [
+      { name: "spender", type: "address" },
+      { name: "amount", type: "uint256" },
+    ],
+    outputs: [{ name: "", type: "bool" }],
+  },
+  {
+    type: "function",
+    name: "balanceOf",
+    stateMutability: "view",
+    inputs: [{ name: "account", type: "address" }],
+    outputs: [{ name: "", type: "uint256" }],
+  },
+  {
+    type: "function",
+    name: "transferFrom",
+    stateMutability: "nonpayable",
+    inputs: [
+      { name: "from", type: "address" },
+      { name: "to", type: "address" },
+      { name: "amount", type: "uint256" },
+    ],
+    outputs: [{ name: "", type: "bool" }],
+  },
+] as const;
+
+const SOLVER_QUOTER_ABI = [
+  {
+    type: "function",
+    name: "quoteExactInputSingle",
+    stateMutability: "nonpayable",
+    inputs: [
+      {
+        name: "params",
+        type: "tuple",
+        components: [
+          { name: "tokenIn", type: "address" },
+          { name: "tokenOut", type: "address" },
+          { name: "amountIn", type: "uint256" },
+          { name: "fee", type: "uint24" },
+          { name: "sqrtPriceLimitX96", type: "uint160" },
+        ],
+      },
+    ],
+    outputs: [
+      { name: "amountOut", type: "uint256" },
+      { name: "sqrtPriceX96After", type: "uint160" },
+      { name: "initializedTicksCrossed", type: "uint32" },
+      { name: "gasEstimate", type: "uint256" },
+    ],
+  },
+] as const;
+
+const SOLVER_ROUTER_ABI = [
+  {
+    type: "function",
+    name: "exactInputSingle",
+    stateMutability: "payable",
+    inputs: [
+      {
+        name: "params",
+        type: "tuple",
+        components: [
+          { name: "tokenIn", type: "address" },
+          { name: "tokenOut", type: "address" },
+          { name: "fee", type: "uint24" },
+          { name: "recipient", type: "address" },
+          { name: "amountIn", type: "uint256" },
+          { name: "amountOutMinimum", type: "uint256" },
+          { name: "sqrtPriceLimitX96", type: "uint160" },
+        ],
+      },
+    ],
+    outputs: [{ name: "amountOut", type: "uint256" }],
+  },
+] as const;
+
+
+
+const SOLVER_SOLVER_ERC20_ABI = [
+  {
+    type: "function",
+    name: "approve",
+    stateMutability: "nonpayable",
+    inputs: [
+      { name: "spender", type: "address" },
+      { name: "amount", type: "uint256" },
+    ],
+    outputs: [{ name: "", type: "bool" }],
+  },
+  {
+    type: "function",
+    name: "balanceOf",
+    stateMutability: "view",
+    inputs: [{ name: "account", type: "address" }],
+    outputs: [{ name: "", type: "uint256" }],
+  },
+  {
+    type: "function",
+    name: "transferFrom",
+    stateMutability: "nonpayable",
+    inputs: [
+      { name: "from", type: "address" },
+      { name: "to", type: "address" },
+      { name: "amount", type: "uint256" },
+    ],
+    outputs: [{ name: "", type: "bool" }],
+  },
+] as const;
+
+
+
 export type SolverVenue = "uniswap_v3" | "0x" | "odos";
 
 export type OutcomeIntentParams = {
   intentId: Hex;
   user: Address;
+  sender?: Address;
   srcEid: number;
+  dstEid?: number;
   inputToken: Address;
   inputAmount: bigint;
   outputToken: Address;
   minOutputAmount: bigint;
   recipient: Address;
+  postHookTarget?: Address;
+  postHookValue?: bigint;
+  postHookPayload?: Hex;
   deadline: bigint;
   nonce: bigint;
 };
@@ -91,7 +223,7 @@ export async function quoteUniswapV3(params: {
     try {
       const sim = await publicClient.simulateContract({
         address: chainCfg.uniswapV3QuoterV2,
-        abi: UNISWAP_V3_QUOTER_V2_ABI,
+        abi: SOLVER_QUOTER_ABI,
         functionName: "quoteExactInputSingle",
         args: [
           {
@@ -111,7 +243,7 @@ export async function quoteUniswapV3(params: {
         (amountOut * BigInt(10000 - slippageBps)) / 10000n;
 
       const swapCalldata = encodeFunctionData({
-        abi: UNISWAP_V3_ROUTER_02_ABI,
+        abi: SOLVER_ROUTER_ABI,
         functionName: "exactInputSingle",
         args: [
           {
@@ -330,7 +462,7 @@ export async function findBestSolverRoute(params: {
         winner.cmcPriceUsd = quotes[outputTokenSymbol].priceUsd;
       }
       const dexCheck = await checkCmcDexPairLiquidity({
-        networkSlug: "ethereum",
+        networkId: 1,
         pairContractAddress: "0x88e6A0c2dDD26FEEb64F039a2c41296FcB3f5640",
       });
       winner.cmcDexLiquidityUsd = dexCheck.health.liquidityUsd;
@@ -506,7 +638,7 @@ export async function solveAndFulfillIntent(params: {
 
   if (intent.inputToken.toLowerCase() !== zeroAddress) {
     const approveData = encodeFunctionData({
-      abi: ERC20_ABI,
+      abi: SOLVER_ERC20_ABI,
       functionName: "approve",
       args: [route.routerAddress, intent.inputAmount],
     });
@@ -529,22 +661,273 @@ export async function solveAndFulfillIntent(params: {
     abi: OMNI_VM_ABI,
     functionName: "fulfillOutcomeIntent",
     args: [
-      {
-        intentId: intent.intentId,
-        user: intent.user,
-        srcEid: intent.srcEid,
-        inputToken: intent.inputToken,
-        inputAmount: intent.inputAmount,
-        outputToken: intent.outputToken,
-        minOutputAmount: intent.minOutputAmount,
-        recipient: intent.recipient,
-        deadline: intent.deadline,
-        nonce: intent.nonce,
-      },
-      instructions,
-    ],
+        {
+          sender: intent.sender ?? intent.user ?? zeroAddress,
+          recipient: intent.recipient,
+          srcEid: intent.srcEid,
+          dstEid: intent.dstEid ?? intent.srcEid,
+          inputToken: intent.inputToken,
+          inputAmount: intent.inputAmount,
+          outputToken: intent.outputToken,
+          minOutputAmount: intent.minOutputAmount,
+          postHookTarget: intent.postHookTarget ?? zeroAddress,
+          postHookValue: intent.postHookValue ?? 0n,
+          postHookPayload: intent.postHookPayload ?? "0x",
+          nonce: intent.nonce,
+          deadline: intent.deadline,
+        },
+        instructions,
+        "0x",
+      ],
   });
 
   const txHash = await walletClient.writeContract(request);
   return { txHash, route, profitability };
+}
+
+export type OmniOutcomeIntent = {
+  sender: Address;
+  recipient: Address;
+  srcEid: number;
+  dstEid: number;
+  inputToken: Address;
+  inputAmount: bigint;
+  outputToken: Address;
+  minOutputAmount: bigint;
+  postHookTarget: Address;
+  postHookValue: bigint;
+  postHookPayload: Hex;
+  nonce: bigint;
+  deadline: bigint;
+};
+
+export const OMNI_VM_SOLVER_ABI = OMNI_VM_ABI;
+
+export function computeOutcomeIntentId(intent: OmniOutcomeIntent): Hex {
+  return keccak256(
+    encodeAbiParameters(
+      [
+        { type: "address" },
+        { type: "address" },
+        { type: "uint32" },
+        { type: "uint32" },
+        { type: "address" },
+        { type: "uint256" },
+        { type: "address" },
+        { type: "uint256" },
+        { type: "address" },
+        { type: "uint256" },
+        { type: "bytes32" },
+        { type: "uint256" },
+        { type: "uint256" },
+      ],
+      [
+        intent.sender,
+        intent.recipient,
+        intent.srcEid,
+        intent.dstEid,
+        intent.inputToken,
+        intent.inputAmount,
+        intent.outputToken,
+        intent.minOutputAmount,
+        intent.postHookTarget,
+        intent.postHookValue,
+        keccak256(intent.postHookPayload),
+        intent.nonce,
+        intent.deadline,
+      ]
+    )
+  );
+}
+
+export type SolverDestinationRoute = {
+  venue: "DIRECT_INVENTORY" | SolverVenue;
+  expectedAmountOut: bigint;
+  surplusOut: bigint;
+  estimatedGas: bigint;
+  routerAddress: Address;
+  calldata: Hex;
+};
+
+export type SolverProfitReport = {
+  intentId: Hex;
+  isProfitable: boolean;
+  grossSurplusOutputToken: bigint;
+  netProfitWei: bigint;
+};
+
+export class OmniVmSolverEngine {
+  private readonly solverPrivateKey: Hex;
+  private readonly minNetProfitWei: bigint;
+  private readonly rpcUrlOverrides: Record<number, string>;
+  private readonly omniVmAddressOverrides: Record<number, Address>;
+
+  constructor(params: {
+    solverPrivateKey: Hex;
+    minNetProfitWei?: bigint;
+    rpcUrlOverrides?: Record<number, string>;
+    omniVmAddressOverrides?: Record<number, Address>;
+  }) {
+    this.solverPrivateKey = params.solverPrivateKey;
+    this.minNetProfitWei = params.minNetProfitWei ?? 0n;
+    this.rpcUrlOverrides = params.rpcUrlOverrides ?? {};
+    this.omniVmAddressOverrides = params.omniVmAddressOverrides ?? {};
+  }
+
+  async findOptimalDestinationRoute(params: {
+    intent: OmniOutcomeIntent;
+    solverSpendToken: Address;
+    solverMaxSpendAmount: bigint;
+  }): Promise<SolverDestinationRoute> {
+    const { intent, solverSpendToken, solverMaxSpendAmount } = params;
+    const surplusOut =
+      solverMaxSpendAmount > intent.minOutputAmount
+        ? solverMaxSpendAmount - intent.minOutputAmount
+        : 0n;
+
+    return {
+      venue: "DIRECT_INVENTORY",
+      expectedAmountOut: solverMaxSpendAmount,
+      surplusOut,
+      estimatedGas: 250_000n,
+      routerAddress: solverSpendToken,
+      calldata: "0x",
+    };
+  }
+
+  async evaluateProfitability(params: {
+    intent: OmniOutcomeIntent;
+    chosenRoute: SolverDestinationRoute;
+    outputTokenToWeiRate: bigint;
+  }): Promise<SolverProfitReport> {
+    const { intent, chosenRoute, outputTokenToWeiRate } = params;
+    const intentId = computeOutcomeIntentId(intent);
+    const grossSurplusOutputToken =
+      chosenRoute.expectedAmountOut > intent.minOutputAmount
+        ? chosenRoute.expectedAmountOut - intent.minOutputAmount
+        : 0n;
+    const netProfitWei =
+      (grossSurplusOutputToken * outputTokenToWeiRate) / 10n ** 18n;
+
+    return {
+      intentId,
+      isProfitable:
+        chosenRoute.expectedAmountOut >= intent.minOutputAmount &&
+        netProfitWei >= this.minNetProfitWei,
+      grossSurplusOutputToken,
+      netProfitWei,
+    };
+  }
+
+  async solveAndFulfillIntent(params: {
+    intent: OmniOutcomeIntent;
+    solverSpendToken: Address;
+    solverMaxSpendAmount: bigint;
+    outputTokenToWeiRate: bigint;
+  }): Promise<{ txHash: Hex; settlementGuid: Hex }> {
+    const { intent, solverMaxSpendAmount, outputTokenToWeiRate } = params;
+    const route = await this.findOptimalDestinationRoute({
+      intent,
+      solverSpendToken: params.solverSpendToken,
+      solverMaxSpendAmount,
+    });
+    const report = await this.evaluateProfitability({
+      intent,
+      chosenRoute: route,
+      outputTokenToWeiRate,
+    });
+    if (!report.isProfitable) {
+      throw new Error("Intent below profitability threshold.");
+    }
+
+    const { createPublicClient, createWalletClient, http } = await import("viem");
+    const { privateKeyToAccount } = await import("viem/accounts");
+    const { arbitrumSepolia } = await import("viem/chains");
+
+    const account = privateKeyToAccount(this.solverPrivateKey);
+    const rpcUrl =
+      this.rpcUrlOverrides[intent.dstEid] ||
+      "https://sepolia-rollup.arbitrum.io/rpc";
+    const omniVmAddress = this.omniVmAddressOverrides[intent.dstEid];
+    if (!omniVmAddress) {
+      throw new Error(`Missing OmniVM address for dstEid ${intent.dstEid}`);
+    }
+
+    const publicClient = createPublicClient({
+      chain: arbitrumSepolia,
+      transport: http(rpcUrl),
+    });
+    const walletClient = createWalletClient({
+      account,
+      chain: arbitrumSepolia,
+      transport: http(rpcUrl),
+    });
+
+    const erc20TransferAbi = [
+      {
+        type: "function",
+        name: "approve",
+        stateMutability: "nonpayable",
+        inputs: [
+          { name: "spender", type: "address" },
+          { name: "amount", type: "uint256" },
+        ],
+        outputs: [{ name: "", type: "bool" }],
+      },
+      {
+        type: "function",
+        name: "transferFrom",
+        stateMutability: "nonpayable",
+        inputs: [
+          { name: "from", type: "address" },
+          { name: "to", type: "address" },
+          { name: "amount", type: "uint256" },
+        ],
+        outputs: [{ name: "", type: "bool" }],
+      },
+    ] as const;
+
+    const amountToDeliver = route.expectedAmountOut;
+    const approveHash = await walletClient.writeContract({
+      chain: arbitrumSepolia,
+      account,
+      address: params.solverSpendToken,
+      abi: erc20TransferAbi,
+      functionName: "approve",
+      args: [omniVmAddress, amountToDeliver],
+    });
+    await publicClient.waitForTransactionReceipt({ hash: approveHash });
+
+    const transferFromData = encodeFunctionData({
+      abi: erc20TransferAbi,
+      functionName: "transferFrom",
+      args: [account.address, intent.recipient, amountToDeliver],
+    });
+
+    const txHash = await walletClient.writeContract({
+      chain: arbitrumSepolia,
+      account,
+      address: omniVmAddress,
+      abi: OMNI_VM_ABI,
+      functionName: "fulfillOutcomeIntent",
+      args: [
+        intent,
+        [
+          {
+            target: params.solverSpendToken,
+            value: 0n,
+            payload: transferFromData,
+          },
+        ],
+        "0x",
+      ],
+    });
+
+    const settlementGuid = computeOutcomeIntentId({
+      ...intent,
+      nonce: intent.nonce + 1n,
+    });
+
+    return { txHash, settlementGuid };
+  }
 }

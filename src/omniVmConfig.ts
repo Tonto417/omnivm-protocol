@@ -280,6 +280,50 @@ export const OMNI_VM_ABI = [
   { type: "error", name: "InsufficientSolverOutput", inputs: [{ name: "received", type: "uint256" }, { name: "required", type: "uint256" }] },
   { type: "error", name: "TransferFailed", inputs: [] },
   { type: "error", name: "NoPeer", inputs: [{ name: "eid", type: "uint32" }] },
+  {
+    type: "function",
+    name: "fulfilledIntents",
+    stateMutability: "view",
+    inputs: [{ name: "", type: "bytes32" }],
+    outputs: [{ name: "", type: "bool" }],
+  },
+  {
+    type: "function",
+    name: "fulfillOutcomeIntent",
+    stateMutability: "payable",
+    inputs: [
+      {
+        name: "_intent",
+        type: "tuple",
+        components: [
+          { name: "sender", type: "address" },
+          { name: "recipient", type: "address" },
+          { name: "srcEid", type: "uint32" },
+          { name: "dstEid", type: "uint32" },
+          { name: "inputToken", type: "address" },
+          { name: "inputAmount", type: "uint256" },
+          { name: "outputToken", type: "address" },
+          { name: "minOutputAmount", type: "uint256" },
+          { name: "postHookTarget", type: "address" },
+          { name: "postHookValue", type: "uint256" },
+          { name: "postHookPayload", type: "bytes" },
+          { name: "nonce", type: "uint256" },
+          { name: "deadline", type: "uint256" },
+        ],
+      },
+      {
+        name: "_route",
+        type: "tuple[]",
+        components: [
+          { name: "target", type: "address" },
+          { name: "value", type: "uint256" },
+          { name: "payload", type: "bytes" },
+        ],
+      },
+      { name: "_options", type: "bytes" },
+    ],
+    outputs: [{ name: "settlementGuid", type: "bytes32" }],
+  },
 ] as const;
 
 export const wagmiConfig = createConfig({

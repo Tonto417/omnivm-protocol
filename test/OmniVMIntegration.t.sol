@@ -50,7 +50,7 @@ contract OmniVMIntegrationTest is Test {
     }
 
     function test_CrossChainOutcomeFulfillmentAndEscrowSettlement() public {
-        OmniVM.OmniOutcomeIntent memory intent = OmniVM.OmniOutcomeIntent({
+        OmniVM.OutcomeIntent memory intent = OmniVM.OutcomeIntent({
             sender: user,
             recipient: user,
             srcEid: SRC_EID,
