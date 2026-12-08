@@ -19,7 +19,7 @@ contract DeployOmniVM is Script {
         bytes memory creationCode = type(OmniVM).creationCode;
         bytes memory encodedCtor = abi.encode(endpoint, deployer);
         bytes32 initCodeHash = keccak256(abi.encodePacked(creationCode, encodedCtor));
-        address predictedAddress = vm.computeCreate2Address(DEPLOY_SALT, initCodeHash, address(this));
+        address predictedAddress = vm.computeCreate2Address(DEPLOY_SALT, initCodeHash, address(0x4e59b44847b379578588920cA78FbF26c0B4956C));
 
         console2.log("=========================================");
         console2.log("OmniVM Deterministic Deployment (CREATE2)");
