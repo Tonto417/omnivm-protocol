@@ -237,7 +237,7 @@ export async function quoteOmniVmBatch(params: {
 
     const options =
       baseOptions === "0x"
-        ? buildLzReceiveOptions(200_000n, 0n)
+        ? buildLzReceiveOptions(250_000n, 0n)
         : baseOptions;
 
     let fee: { nativeFee: bigint; lzTokenFee: bigint };
